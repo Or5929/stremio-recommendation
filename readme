@@ -1,0 +1,176 @@
+# Stremio Smart Recommendations Addon
+
+A Stremio addon that provides intelligent movie and TV show recommendations based on trending content, popularity, and viewer ratings.
+
+## 🚀 Quick Deploy (Plug & Play URLs)
+
+### Option 1: Deploy to Vercel (Recommended)
+
+1. Fork this repository or download the files
+1. Sign up for a free [Vercel account](https://vercel.com)
+1. Import your repository to Vercel
+1. Add environment variable: `TMDB_API_KEY` (get free key from [TMDB](https://www.themoviedb.org/settings/api))
+1. Deploy and get your URL: `https://your-app.vercel.app/manifest.json`
+
+### Option 2: Deploy to Railway
+
+1. Sign up for [Railway](https://railway.app)
+1. Deploy from GitHub repository
+1. Add `TMDB_API_KEY` environment variable
+1. Get your URL: `https://your-app.railway.app/manifest.json`
+
+### Option 3: Deploy to Heroku
+
+1. Sign up for [Heroku](https://heroku.com)
+1. Create new app from GitHub
+1. Add `TMDB_API_KEY` config var
+1. Get your URL: `https://your-app.herokuapp.com/manifest.json`
+
+### Option 4: Use Public Instance (Ready to Use)
+
+**Note: This is a demo instance and may have rate limits**
+
+```
+https://stremio-recommendations-demo.vercel.app/manifest.json
+```
+
+## 📱 How to Install in Stremio
+
+1. Open Stremio
+1. Go to Add-ons section
+1. Click the puzzle icon (🧩) in the top right
+1. Paste your addon URL in the input field
+1. Click “Install”
+1. You’ll see new catalogs: “Recommended Movies” and “Recommended TV Shows”
+
+## 🛠️ Local Development
+
+### Prerequisites
+
+- Node.js 14 or higher
+- TMDB API key (free from [themoviedb.org](https://www.themoviedb.org/settings/api))
+
+### Setup
+
+1. Clone or download this repository
+1. Install dependencies:
+   
+   ```bash
+   npm install
+   ```
+1. Create a `.env` file or set environment variable:
+   
+   ```
+   TMDB_API_KEY=your_api_key_here
+   ```
+1. Start the server:
+   
+   ```bash
+   npm start
+   ```
+1. Install in Stremio using: `http://localhost:3000/manifest.json`
+
+### Development Mode
+
+```bash
+npm run dev
+```
+
+## 🧠 How It Works
+
+The addon provides smart recommendations by:
+
+1. **Trending Analysis**: Fetches currently trending movies and TV shows
+1. **Similarity Matching**: Finds similar content based on popular items
+1. **Recommendation Engine**: Uses TMDB’s recommendation algorithm
+1. **Smart Scoring**: Combines popularity and ratings for better ranking
+1. **Duplicate Removal**: Ensures no repeated suggestions
+1. **Fresh Content**: Updates recommendations dynamically
+
+## 📋 Features
+
+- ✅ Movie recommendations
+- ✅ TV show recommendations
+- ✅ Trending content integration
+- ✅ Popularity-based scoring
+- ✅ High-quality posters and metadata
+- ✅ Genre information
+- ✅ IMDb ratings
+- ✅ Automatic updates
+- ✅ CORS support
+- ✅ Mobile and desktop compatible
+
+## ⚙️ Configuration
+
+### Environment Variables
+
+- `TMDB_API_KEY`: Your TMDB API key (required)
+- `PORT`: Server port (default: 3000)
+
+### Customization
+
+You can modify the recommendation algorithm in `addon.js`:
+
+- Change scoring weights
+- Adjust number of recommendations
+- Modify content sources
+- Add genre filtering
+
+## 🌐 Deployment Services
+
+### Free Hosting Options:
+
+1. **Vercel** - Recommended, great for Node.js
+1. **Railway** - Simple deployment, good free tier
+1. **Heroku** - Classic option, requires credit card for free tier
+1. **Netlify Functions** - Serverless option
+1. **Glitch** - Quick and easy deployment
+
+### Requirements for Hosting:
+
+- HTTPS support (required by Stremio)
+- CORS enabled (handled automatically by SDK)
+- Node.js runtime
+- Environment variables support
+
+## 🔧 Troubleshooting
+
+### Common Issues:
+
+1. **“Addon not loading”**
+- Ensure URL uses HTTPS (except localhost)
+- Check CORS is enabled
+- Verify TMDB API key is valid
+1. **“No recommendations showing”**
+- Check TMDB API key is set correctly
+- Verify internet connection
+- Check server logs for errors
+1. **“Addon URL not working”**
+- Make sure `/manifest.json` is at the end
+- Verify the hosting service is running
+- Check for typos in the URL
+
+### Debug Mode:
+
+Check browser console and server logs for detailed error messages.
+
+## 📄 License
+
+MIT License - feel free to modify and distribute.
+
+## 🤝 Contributing
+
+Feel free to submit issues and enhancement requests!
+
+## 📞 Support
+
+If you encounter any issues:
+
+1. Check the troubleshooting section
+1. Verify your TMDB API key
+1. Check server logs for errors
+1. Ensure your hosting service supports HTTPS
+
+-----
+
+**Ready-to-use URLs will be provided once you deploy to any of the recommended hosting services above.**
