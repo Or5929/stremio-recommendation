@@ -2,15 +2,25 @@
 
 A Stremio addon that provides intelligent movie and TV show recommendations based on trending content, popularity, and viewer ratings.
 
-## 🚀 Quick Deploy (Plug & Play URLs)
+## 🚀 Quick Deploy (Fixed for Vercel)
 
-### Option 1: Deploy to Vercel (Recommended)
+### Option 1: Deploy to Vercel (Fixed & Secure)
 
-1. Fork this repository or download the files
+1. Download all files and create this structure:
+   
+   ```
+   stremio-addon/
+   ├── api/
+   │   └── index.js
+   ├── package.json
+   ├── vercel.json
+   └── README.md
+   ```
 1. Sign up for a free [Vercel account](https://vercel.com)
-1. Import your repository to Vercel
-1. Add environment variable: `TMDB_API_KEY` (get free key from [TMDB](https://www.themoviedb.org/settings/api))
-1. Deploy and get your URL: `https://your-app.vercel.app/manifest.json`
+1. Upload/import your project to Vercel
+1. In Vercel dashboard, go to Settings → Environment Variables
+1. Add: `TMDB_API_KEY` = your key from [TMDB](https://www.themoviedb.org/settings/api)
+1. Deploy and get URL: `https://your-app.vercel.app/manifest.json`
 
 ### Option 2: Deploy to Railway
 

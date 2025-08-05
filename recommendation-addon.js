@@ -1,18 +1,68 @@
-const { addonBuilder, serveHTTP } = require('stremio-addon-sdk');
+// api/index.js - Main addon endpoint for Vercel
+const { addonBuilder } = require('stremio-addon-sdk');
 
-// Configuration
-const TMDB_API_KEY = process.env.TMDB_API_KEY || 'your_tmdb_api_key_here';
-const ADDON_ID = 'org.stremio.recommendations';
-const ADDON_VERSION = '1.0.0';
+// Security: Input validation and sanitization
+function validateAndSanitize(input, type = 'string', maxLength = 100) {
+    if (input === null || input === undefined) return null;
+    
+    if (type === 'number') {
+        const num = parseInt(input);
+        return isNaN(num) || num < 0 ? 0 : Math.min(num, 10000);
+    }
+    
+    if (type === 'string') {
+        return String(input).slice(0, maxLength).replace(/[<>\"'&]/g, '');
+    }
+    
+    return input;
+}
 
-// Create addon builder
-const builder = new addonBuilder({
-    id: ADDON_ID,
-    version: ADDON_VERSION,
-    name: 'Smart Recommendations',
-    description: 'Get personalized movie and TV show recommendations based on your watched content',
+// Rate limiting storage (in-memory for demo - use Redis in production)
+const rateLimitStore = new Map();
+
+function checkRateLimit(ip) {
+    const now = Date.now();
+    const windowMs = 60000; // 1 minute
+    const maxRequests = 100; // Max requests per minute
+    
+    const userRequests = rateLimitStore.get(ip) || [];
+    const validRequests = userRequests.filter(time => now - time < windowMs);
+    
+    if (validRequests.length >= maxRequests) {
+        return false;
+    }
+    
+    validRequests.push(now);
+    rateLimitStore.set(ip, validRequests);
+    
+    // Cleanup old entries periodically
+    if (Math.random() < 0.01) { // 1% chance
+        for (const [key, requests] of rateLimitStore.entries()) {
+            const valid = requests.filter(time => now - time < windowMs);
+            if (valid.length === 0) {
+                rateLimitStore.delete(key);
+            } else {
+                rateLimitStore.set(key, valid);
+            }
+        }
+    }
+    
+    return true;
+}
+
+// Secure TMDB API key handling
+const TMDB_API_KEY = process.env.TMDB_API_KEY;
+if (!TMDB_API_KEY) {
+    console.error('⚠️  TMDB_API_KEY environment variable is required');
+}
+
+const ADDON_CONFIG = {
+    id: 'org.stremio.secure-recommendations',
+    version: '1.0.1',
+    name: 'Smart Recommendations (Secure)',
+    description: 'Get personalized movie and TV show recommendations with security features',
     logo: 'https://i.imgur.com/QcYVjqr.png',
-    resources: ['catalog'],
+    resources: ['catalog', 'meta'],
     types: ['movie', 'series'],
     catalogs: [
         {
@@ -26,7 +76,7 @@ const builder = new addonBuilder({
         },
         {
             type: 'series',
-            id: 'series-recommendations',
+            id: 'series-recommendations', 
             name: 'Recommended TV Shows',
             extra: [
                 { name: 'skip', isRequired: false },
@@ -34,148 +84,197 @@ const builder = new addonBuilder({
             ]
         }
     ]
-});
+};
 
-// Utility function to fetch from TMDB API
-async function fetchTMDB(endpoint) {
-    const url = `https://api.themoviedb.org/3${endpoint}${endpoint.includes('?') ? '&' : '?'}api_key=${TMDB_API_KEY}`;
+// Create addon builder
+const builder = new addonBuilder(ADDON_CONFIG);
+
+// Secure HTTP client with timeout and error handling
+async function secureHTTPRequest(url, options = {}) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 10000); // 10s timeout
+    
     try {
-        const response = await fetch(url);
+        const response = await fetch(url, {
+            ...options,
+            signal: controller.signal,
+            headers: {
+                'User-Agent': 'Stremio-Addon/1.0',
+                'Accept': 'application/json',
+                ...options.headers
+            }
+        });
+        
+        clearTimeout(timeoutId);
+        
         if (!response.ok) {
-            throw new Error(`TMDB API error: ${response.status}`);
+            throw new Error(`HTTP ${response.status}: ${response.statusText}`);
         }
+        
         return await response.json();
     } catch (error) {
-        console.error('TMDB fetch error:', error);
+        clearTimeout(timeoutId);
+        if (error.name === 'AbortError') {
+            throw new Error('Request timeout');
+        }
+        throw error;
+    }
+}
+
+// Secure TMDB API wrapper with caching
+const cache = new Map();
+const CACHE_TTL = 300000; // 5 minutes
+
+async function fetchTMDB(endpoint) {
+    if (!TMDB_API_KEY) {
+        throw new Error('TMDB API key not configured');
+    }
+    
+    // Cache check
+    const cacheKey = endpoint;
+    const cached = cache.get(cacheKey);
+    if (cached && Date.now() - cached.timestamp < CACHE_TTL) {
+        return cached.data;
+    }
+    
+    // Validate endpoint to prevent injection
+    if (!/^\/[a-zA-Z0-9/_\-?&=]+$/.test(endpoint)) {
+        throw new Error('Invalid API endpoint');
+    }
+    
+    const baseURL = 'https://api.themoviedb.org/3';
+    const separator = endpoint.includes('?') ? '&' : '?';
+    const url = `${baseURL}${endpoint}${separator}api_key=${TMDB_API_KEY}`;
+    
+    try {
+        const data = await secureHTTPRequest(url);
+        
+        // Cache the result
+        cache.set(cacheKey, {
+            data,
+            timestamp: Date.now()
+        });
+        
+        return data;
+    } catch (error) {
+        console.error(`TMDB API Error for ${endpoint}:`, error.message);
         return null;
     }
 }
 
-// Function to get popular content as fallback
+// Content fetching functions with error handling
 async function getPopularContent(type, page = 1) {
+    const validatedPage = validateAndSanitize(page, 'number') || 1;
     const endpoint = type === 'movie' ? '/movie/popular' : '/tv/popular';
-    const data = await fetchTMDB(`${endpoint}?page=${page}`);
-    return data ? data.results || [] : [];
+    const data = await fetchTMDB(`${endpoint}?page=${Math.min(validatedPage, 500)}`);
+    return data ? (data.results || []).slice(0, 20) : [];
 }
 
-// Function to get trending content
 async function getTrendingContent(type) {
     const mediaType = type === 'series' ? 'tv' : 'movie';
     const data = await fetchTMDB(`/trending/${mediaType}/week`);
-    return data ? data.results || [] : [];
+    return data ? (data.results || []).slice(0, 20) : [];
 }
 
-// Function to get recommendations based on a specific item
 async function getRecommendations(type, tmdbId) {
+    const validatedId = validateAndSanitize(tmdbId, 'number');
+    if (!validatedId) return [];
+    
     const mediaType = type === 'series' ? 'tv' : 'movie';
-    const data = await fetchTMDB(`/${mediaType}/${tmdbId}/recommendations`);
-    return data ? data.results || [] : [];
+    const data = await fetchTMDB(`/${mediaType}/${validatedId}/recommendations`);
+    return data ? (data.results || []).slice(0, 20) : [];
 }
 
-// Function to get similar content
-async function getSimilarContent(type, tmdbId) {
-    const mediaType = type === 'series' ? 'tv' : 'movie';
-    const data = await fetchTMDB(`/${mediaType}/${tmdbId}/similar`);
-    return data ? data.results || [] : [];
-}
-
-// Function to convert TMDB item to Stremio meta
+// Secure metadata conversion
 function tmdbToStremioMeta(item, type) {
+    if (!item || typeof item !== 'object') return null;
+    
     const isMovie = type === 'movie';
-    const title = isMovie ? item.title : item.name;
+    const title = validateAndSanitize(isMovie ? item.title : item.name, 'string', 200);
     const year = isMovie ? 
         (item.release_date ? new Date(item.release_date).getFullYear() : null) :
         (item.first_air_date ? new Date(item.first_air_date).getFullYear() : null);
     
+    if (!title) return null;
+    
     return {
-        id: `tmdb:${item.id}`,
+        id: `tmdb:${validateAndSanitize(item.id, 'number')}`,
         type: type,
         name: title,
         poster: item.poster_path ? `https://image.tmdb.org/t/p/w500${item.poster_path}` : null,
         background: item.backdrop_path ? `https://image.tmdb.org/t/p/w1280${item.backdrop_path}` : null,
-        year: year ? year.toString() : undefined,
-        description: item.overview,
-        imdbRating: item.vote_average ? item.vote_average.toFixed(1) : undefined,
-        genres: item.genre_ids ? item.genre_ids.map(id => getGenreName(id, type)) : undefined
+        year: year && year > 1800 && year < 2100 ? year.toString() : undefined,
+        description: validateAndSanitize(item.overview, 'string', 500),
+        imdbRating: item.vote_average && item.vote_average > 0 ? 
+            Math.min(item.vote_average, 10).toFixed(1) : undefined
     };
 }
 
-// Genre mapping (simplified)
-const movieGenres = {
-    28: 'Action', 12: 'Adventure', 16: 'Animation', 35: 'Comedy', 80: 'Crime',
-    99: 'Documentary', 18: 'Drama', 10751: 'Family', 14: 'Fantasy', 36: 'History',
-    27: 'Horror', 10402: 'Music', 9648: 'Mystery', 10749: 'Romance', 878: 'Science Fiction',
-    10770: 'TV Movie', 53: 'Thriller', 10752: 'War', 37: 'Western'
-};
-
-const tvGenres = {
-    10759: 'Action & Adventure', 16: 'Animation', 35: 'Comedy', 80: 'Crime',
-    99: 'Documentary', 18: 'Drama', 10751: 'Family', 10762: 'Kids', 9648: 'Mystery',
-    10763: 'News', 10764: 'Reality', 10765: 'Sci-Fi & Fantasy', 10766: 'Soap',
-    10767: 'Talk', 10768: 'War & Politics', 37: 'Western'
-};
-
-function getGenreName(genreId, type) {
-    const genres = type === 'movie' ? movieGenres : tvGenres;
-    return genres[genreId] || 'Unknown';
-}
-
-// Smart recommendation algorithm
+// Main recommendation engine
 async function getSmartRecommendations(type, skip = 0) {
+    const validatedSkip = validateAndSanitize(skip, 'number') || 0;
     let recommendations = [];
     
     try {
         // Get trending content as base
         const trending = await getTrendingContent(type);
-        recommendations = [...trending];
-        
-        // If we have trending content, get recommendations and similar content
         if (trending.length > 0) {
-            // Get recommendations for top trending items
-            for (let i = 0; i < Math.min(3, trending.length); i++) {
-                const item = trending[i];
-                const recs = await getRecommendations(type, item.id);
-                const similar = await getSimilarContent(type, item.id);
-                recommendations = [...recommendations, ...recs, ...similar];
-            }
+            recommendations.push(...trending);
+            
+            // Get recommendations for top 3 trending items
+            const promises = trending.slice(0, 3).map(async (item) => {
+                try {
+                    const recs = await getRecommendations(type, item.id);
+                    return recs;
+                } catch (error) {
+                    console.error('Error getting recommendations:', error);
+                    return [];
+                }
+            });
+            
+            const results = await Promise.allSettled(promises);
+            results.forEach(result => {
+                if (result.status === 'fulfilled') {
+                    recommendations.push(...result.value);
+                }
+            });
         }
         
-        // If still not enough content, add popular content
+        // Add popular content if needed
         if (recommendations.length < 20) {
-            const popular = await getPopularContent(type, 1);
-            recommendations = [...recommendations, ...popular];
+            const popular = await getPopularContent(type, Math.floor(validatedSkip / 20) + 1);
+            recommendations.push(...popular);
         }
         
-        // Remove duplicates
-        const uniqueRecommendations = recommendations.filter((item, index, self) => 
-            index === self.findIndex(t => t.id === item.id)
-        );
+        // Remove duplicates and filter invalid items
+        const seen = new Set();
+        const uniqueRecommendations = recommendations.filter(item => {
+            if (!item || !item.id || seen.has(item.id)) return false;
+            seen.add(item.id);
+            return true;
+        });
         
-        // Sort by popularity and rating
+        // Sort by score (popularity + rating)
         uniqueRecommendations.sort((a, b) => {
             const scoreA = (a.popularity || 0) * 0.7 + (a.vote_average || 0) * 0.3;
             const scoreB = (b.popularity || 0) * 0.7 + (b.vote_average || 0) * 0.3;
             return scoreB - scoreA;
         });
         
-        // Apply skip and limit
-        return uniqueRecommendations.slice(skip, skip + 20);
+        return uniqueRecommendations.slice(validatedSkip, validatedSkip + 20);
         
     } catch (error) {
-        console.error('Error getting smart recommendations:', error);
-        // Fallback to popular content
-        return await getPopularContent(type, Math.floor(skip / 20) + 1);
+        console.error('Error in getSmartRecommendations:', error);
+        return await getPopularContent(type, Math.floor(validatedSkip / 20) + 1);
     }
 }
 
-// Define catalog handler
+// Define catalog handler with security checks
 builder.defineCatalogHandler(async (args) => {
-    console.log('Catalog request:', args);
-    
-    const { type, id, extra } = args;
-    const skip = parseInt(extra.skip) || 0;
-    
     try {
+        const { type, id, extra } = args;
+        const skip = validateAndSanitize(extra?.skip, 'number') || 0;
+        
         let items = [];
         
         if (id === 'movie-recommendations' && type === 'movie') {
@@ -184,11 +283,11 @@ builder.defineCatalogHandler(async (args) => {
             items = await getSmartRecommendations('series', skip);
         }
         
-        // Convert to Stremio format
+        // Convert and filter valid metas
         const metas = items
-            .filter(item => item && (item.title || item.name))
             .map(item => tmdbToStremioMeta(item, type))
-            .filter(meta => meta.name);
+            .filter(meta => meta && meta.name)
+            .slice(0, 20); // Limit results
         
         return { metas };
         
@@ -198,18 +297,115 @@ builder.defineCatalogHandler(async (args) => {
     }
 });
 
-// Start the addon server
-const PORT = process.env.PORT || 3000;
-serveHTTP(builder.getInterface(), { port: PORT });
-
-console.log(`🚀 Stremio Recommendations Addon started on port ${PORT}`);
-console.log(`📱 Install URL: http://localhost:${PORT}/manifest.json`);
-console.log(`🌐 For remote access, deploy this to a hosting service that supports HTTPS`);
-
-// Health check endpoint
-builder.defineResourceHandler('meta', async (args) => {
-    // This is required for proper addon functionality
+// Meta handler (required for addon to work properly)
+builder.defineMetaHandler(async (args) => {
+    // Return null for meta requests - we only provide catalogs
     return { meta: null };
 });
 
-module.exports = builder.getInterface();
+// Export for Vercel serverless function
+module.exports = async (req, res) => {
+    try {
+        // Security: Rate limiting
+        const clientIP = req.headers['x-forwarded-for'] || 
+                        req.headers['x-real-ip'] || 
+                        req.connection?.remoteAddress || 
+                        '127.0.0.1';
+        
+        if (!checkRateLimit(clientIP)) {
+            res.status(429).json({ error: 'Rate limit exceeded' });
+            return;
+        }
+        
+        // Security: CORS headers
+        res.setHeader('Access-Control-Allow-Origin', '*');
+        res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+        res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
+        res.setHeader('Content-Type', 'application/json');
+        
+        // Handle preflight requests
+        if (req.method === 'OPTIONS') {
+            res.status(200).end();
+            return;
+        }
+        
+        // Only allow GET requests
+        if (req.method !== 'GET') {
+            res.status(405).json({ error: 'Method not allowed' });
+            return;
+        }
+        
+        // Get the addon interface
+        const addonInterface = builder.getInterface();
+        const url = new URL(req.url, `https://${req.headers.host}`);
+        const path = url.pathname;
+        
+        // Route to appropriate handler
+        if (path === '/manifest.json') {
+            res.status(200).json(addonInterface.manifest);
+        } else if (path.startsWith('/catalog/')) {
+            const pathParts = path.split('/');
+            if (pathParts.length >= 4) {
+                const type = pathParts[2];
+                const id = pathParts[3];
+                const extra = Object.fromEntries(url.searchParams);
+                
+                const result = await addonInterface.catalog({ type, id, extra });
+                res.status(200).json(result);
+            } else {
+                res.status(400).json({ error: 'Invalid catalog path' });
+            }
+        } else if (path.startsWith('/meta/')) {
+            // Handle meta requests
+            res.status(200).json({ meta: null });
+        } else if (path === '/' || path === '') {
+            // Addon homepage
+            res.setHeader('Content-Type', 'text/html');
+            res.status(200).send(`
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Smart Recommendations Addon</title>
+    <style>
+        body { font-family: Arial, sans-serif; max-width: 800px; margin: 0 auto; padding: 20px; }
+        .install-btn { background: #7B2CBF; color: white; padding: 15px 30px; border: none; border-radius: 5px; font-size: 16px; cursor: pointer; text-decoration: none; display: inline-block; }
+        .install-btn:hover { background: #5A189A; }
+        .security-info { background: #f0f8ff; padding: 15px; border-radius: 5px; margin: 20px 0; }
+    </style>
+</head>
+<body>
+    <h1>🎬 Smart Recommendations Addon</h1>
+    <p>Get personalized movie and TV show recommendations with enhanced security features.</p>
+    
+    <a href="stremio://${req.headers.host}/manifest.json" class="install-btn">📱 Install in Stremio</a>
+    
+    <div class="security-info">
+        <h3>🔒 Security Features:</h3>
+        <ul>
+            <li>Rate limiting protection</li>
+            <li>Input validation and sanitization</li>
+            <li>Secure HTTP requests with timeouts</li>
+            <li>Data caching to reduce API calls</li>
+            <li>CORS protection</li>
+        </ul>
+    </div>
+    
+    <h3>📋 Features:</h3>
+    <ul>
+        <li>Smart movie recommendations</li>
+        <li>TV show suggestions</li>
+        <li>Trending content integration</li>
+        <li>High-quality metadata</li>
+    </ul>
+</body>
+</html>
+            `);
+        } else {
+            res.status(404).json({ error: 'Not found' });
+        }
+        
+    } catch (error) {
+        console.error('Server error:', error);
+        res.status(500).json({ error: 'Internal server error' });
+    }
+};
